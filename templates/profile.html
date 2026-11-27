@@ -83,6 +83,29 @@
   {% endif %}
 </div>
 
+<div class="cards-label">OpenAlex</div>
+<div class="card">
+  <p class="muted small" style="margin-top:0;">
+    Used when <strong>you</strong> launch an OpenAlex harvest or a full-text
+    fetch. Without a key those calls go out anonymous, on one small daily budget
+    shared by everybody on this server: a large harvest can spend it and stop.
+    A key is free, has its own daily budget, and is created at
+    <a href="https://openalex.org/settings/api" target="_blank" rel="noopener">openalex.org/settings/api</a>.
+    Stored encrypted at rest.
+  </p>
+  <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+    <strong style="font-size:14px;">API key</strong>
+    {% if pub.openalex.user %}<span class="badge badge-ok">set</span>
+    {% elif pub.openalex.env %}<span class="badge badge-muted">using server default</span>
+    {% else %}<span class="badge badge-muted">not set — anonymous</span>{% endif %}
+  </div>
+  <form method="post" action="/profile/publisher-key/openalex" class="inline-form">
+    <input type="password" name="value" style="max-width:320px;"
+           placeholder="{{ 'leave blank to remove' if pub.openalex.user else 'API key' }}">
+    <button class="btn btn-small" type="submit">Save</button>
+  </form>
+</div>
+
 <div class="cards-label">Publisher full-text access</div>
 <div class="card">
   <p class="muted small" style="margin-top:0;">

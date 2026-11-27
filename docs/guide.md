@@ -57,7 +57,7 @@ The **year window** is a workspace setting and applies to every direct harvest. 
 
 **Include other databases** picks translation targets among fourteen: PubMed, Europe PMC, OpenAlex, ERIC, Scopus, Web of Science, CINAHL, JSTOR, Embase (Ovid and EBSCO), APA PsycInfo (Ovid and EBSCO), PhilPapers, HeinOnline.
 
-- Four have an open API and are **harvested directly** — PubMed, Europe PMC, OpenAlex, ERIC. Each gets a **Run** button with a progress bar, and records land straight in the pool. One harvest at a time per review; a second is refused while the first is running.
+- Four have an open API and are **harvested directly** — PubMed, Europe PMC, OpenAlex, ERIC. Each gets a **Run** button with a progress bar, and records land straight in the pool. One harvest at a time per review; a second is refused while the first is running. The OpenAlex harvest spends the OpenAlex API key of whoever launches it, set in the profile. Without one it goes out anonymous, on a small daily budget shared by everything on the server: a search costs ten credits a page of 200 records, so a harvest of a few thousand can exhaust it, and the run then stops with a message saying so. A key is free at openalex.org/settings/api and has a daily budget of its own.
 - The other ten give you a translated query plus a link to that database's advanced-search page. You run it there, export, and import the file under Records. The paid databases have no automatic import: Elsevier refuses a server-side key without an institutional token, and PhilPapers has an API whose terms forbid redistributing the data.
 
 **Translate with AI** is one call per target, source-aware: the syntax rules of both the source and the target database go into the prompt. The result is always saved editable, and you should edit it. Two known traps are already in the rules and worth verifying in the output anyway: MeSH headings must map to Europe PMC's `KW:"exact heading"` and never to its `MESH:` field, which silently collapses on multi-word headings (`"Tissue and Organ Procurement"` returned 53 records against PubMed's 22,858); and OpenAlex rejects wildcards inside a quoted phrase, so truncations become explicit OR-expansions.
@@ -141,6 +141,8 @@ Nothing here bypasses a paywall. The publisher APIs are the sanctioned route —
 | Elsevier institutional token | obtained by your library from Elsevier | required for any full text when not on the institution's network |
 | Springer Open Access API key | from dev.springernature.com, the OA key and not the Meta one | open-access content only |
 | Wiley TDM client token | from your Wiley Online Library account | returns a PDF, so it goes through the convert pass |
+
+The two OpenAlex look-ups of this ladder, rungs 2 and 5, send your OpenAlex key too when you have saved one, for the same reason the harvest does.
 
 A credential a publisher rejects is reported in the run message: a misconfigured key is a thing to fix, not a paper that does not exist.
 
@@ -237,7 +239,7 @@ Three details worth knowing:
 LSSR processes what you put into it, and it is up to you, the researcher, to make sure that what you put in is appropriate to process. The facts to base that judgement on:
 
 - **Stored on the server**, for the life of the review and visible to all its members: bibliographic records and abstracts, retrieved full texts as markdown, downloaded PDFs in the review's own folder, every reviewer's votes with their name and reason, one extraction row per reviewer per record, and the synthesis. Deleting the review removes the rows and the folder.
-- **Your credentials** — the Anthropic key and the Elsevier, Springer and Wiley tokens — are per user and encrypted at rest. There is no central key, which is also why nothing about roles has to be configured: a run spends its own launcher's budget and nobody else's.
+- **Your credentials** — the Anthropic key, the OpenAlex key and the Elsevier, Springer and Wiley tokens — are per user and encrypted at rest. There is no central key, which is also why nothing about roles has to be configured: a run spends its own launcher's budget and nobody else's.
 - **What reaches the Anthropic API**: the query string at translation; each record's title and abstract at screening; the full text minus its back matter, capped, at the assessment draft; the per-study extracted findings at synthesis. That is an external processor. Personal data and special categories of data should not travel through this pipeline unless your ethics approval, your data management plan and your legal basis explicitly cover it.
 - **What reaches other external services**: the query goes to NCBI, Europe PMC, OpenAlex and ERIC when you harvest; a DOI goes to Unpaywall, OpenAlex and the publisher APIs during retrieval, and Unpaywall requires an email address, which is the configured one or the review owner's; landing pages are fetched from publisher sites. PDF conversion goes to paper2md, a companion service run alongside LSSR, not a third-party endpoint.
 - **An MCP key is a second door onto the same corpus**, including the retrieved full texts, which means those texts reach whichever model that client talks to. It is the same judgement as the LLM steps, made once for everything you can see rather than run by run. Make it deliberately and revoke the key when the project ends.

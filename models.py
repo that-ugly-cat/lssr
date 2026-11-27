@@ -55,6 +55,7 @@ class User(Base):
     elsevier_insttoken_encrypted = Column(String, nullable=True)
     springer_key_encrypted       = Column(String, nullable=True)
     wiley_token_encrypted        = Column(String, nullable=True)
+    openalex_key_encrypted       = Column(String, nullable=True)
     is_admin              = Column(Boolean, default=False)
     is_active             = Column(Boolean, default=True)
     created_at            = Column(DateTime, default=datetime.utcnow)
@@ -1014,6 +1015,7 @@ def init_db():
             "ALTER TABLE users ADD COLUMN elsevier_insttoken_encrypted VARCHAR",
             "ALTER TABLE users ADD COLUMN springer_key_encrypted VARCHAR",
             "ALTER TABLE users ADD COLUMN wiley_token_encrypted VARCHAR",
+            "ALTER TABLE users ADD COLUMN openalex_key_encrypted VARCHAR",
             "ALTER TABLE records ADD COLUMN full_text_status VARCHAR DEFAULT 'none'",
             "ALTER TABLE records ADD COLUMN full_text_url VARCHAR",
             "ALTER TABLE records ADD COLUMN full_text_note TEXT",

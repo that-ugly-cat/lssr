@@ -128,10 +128,18 @@ def _unpaywall(doi: str, email: str):
             yield ("landing", loc["url_for_landing_page"])
 
 
-def _openalex(doi: str, email: str):
+def _openalex_headers(key: str) -> dict:
+    """The reviewer's OpenAlex key as a header rather than a query parameter,
+    so it stays out of URLs and whatever logs them. Without a key the call
+    goes out anonymous, on the daily budget OpenAlex gives the server's IP."""
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def _openalex(doi: str, email: str, key: str = ""):
     data = {}
     try:
-        r = _get(f"https://api.openalex.org/works/doi:{doi}", params={"mailto": email})
+        r = _get(f"https://api.openalex.org/works/doi:{doi}", params={"mailto": email},
+                 headers=_openalex_headers(key))
         if r.status_code == 200:
             data = r.json()
     except Exception:
@@ -154,11 +162,12 @@ def _openalex(doi: str, email: str):
 _KIND_ORDER = {"xml": 0, "pdf": 1, "landing": 2}
 
 
-def candidates(doi: str, email: str) -> list[tuple[str, str]]:
+def candidates(doi: str, email: str, openalex_key: str = "") -> list[tuple[str, str]]:
     """Ordered, de-duplicated (kind, url): full-text XML first (cleanest, always
     reachable), then direct PDFs, then landing pages (which cost an extra fetch)."""
     seen, out = set(), []
-    for gen in (_europepmc(doi), _unpaywall(doi, email), _openalex(doi, email)):
+    for gen in (_europepmc(doi), _unpaywall(doi, email),
+                _openalex(doi, email, openalex_key)):
         for kind, url in gen:
             if url and url not in seen:
                 seen.add(url)
@@ -167,7 +176,8 @@ def candidates(doi: str, email: str) -> list[tuple[str, str]]:
     return out[:MAX_CANDIDATES]
 
 
-def sibling_candidates(doi: str, title: str, email: str) -> list[tuple[str, str, str]]:
+def sibling_candidates(doi: str, title: str, email: str,
+                       openalex_key: str = "") -> list[tuple[str, str, str]]:
     """(kind, url, sibling_doi) for OA copies of *other* OpenAlex works with the
     same title — usually the preprint sibling of a paywalled publisher record (an
     arXiv copy, a repository deposit). OpenAlex indexes preprint and publisher
@@ -179,7 +189,8 @@ def sibling_candidates(doi: str, title: str, email: str) -> list[tuple[str, str,
         return []
     try:
         r = _get("https://api.openalex.org/works",
-                 params={"filter": f"title.search:{tnorm}", "per-page": 8, "mailto": email})
+                 params={"filter": f"title.search:{tnorm}", "per-page": 8, "mailto": email},
+                 headers=_openalex_headers(openalex_key))
         works = r.json().get("results", []) if r.status_code == 200 else []
     except Exception:
         works = []
@@ -711,7 +722,7 @@ def _fetch_record(db, workspace_id: int, rec, email: str, keys: dict,
                 return True
         return False
 
-    if _walk(candidates(doi, email)):
+    if _walk(candidates(doi, email, keys.get("openalex", ""))):
         return "converted"
 
     # Next rung: the publisher's own TDM API, for what OA channels can't reach.
@@ -728,7 +739,8 @@ def _fetch_record(db, workspace_id: int, rec, email: str, keys: dict,
     # Last rung: OA siblings — same-titled OpenAlex works under another DOI, where
     # the preprint copy of a paywalled article lives. Needs a title to match on.
     if expected and not p2m_down:
-        for kind, url, wdoi in sibling_candidates(doi, expected, email):
+        for kind, url, wdoi in sibling_candidates(doi, expected, email,
+                                                    keys.get("openalex", "")):
             own.add(f"OA sibling tried: {wdoi} (same title, different DOI)")
             if _walk([(kind, url)], provider=f"oa_sibling {wdoi}"):
                 return "converted"

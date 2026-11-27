@@ -19,6 +19,8 @@ synthesis). It calls the Claude API (per-user key) and the
 | `ELSEVIER_INSTTOKEN` | no | _(none)_ | institutional token the library obtains from Elsevier. Required for *any* Elsevier full text off the institution's network, including from the server |
 | `SPRINGER_API_KEY` | no | _(none)_ | Springer Nature **Open Access** API key, free from [dev.springernature.com](https://dev.springernature.com). Not the Meta API key — that returns metadata only |
 | `WILEY_TDM_TOKEN` | no | _(none)_ | Wiley TDM client token, issued from a Wiley Online Library account with the institution's entitlement |
+| `OPENALEX_API_KEY` | no | _(none)_ | server-wide fallback for the OpenAlex harvest and the OpenAlex full-text look-ups, used when the launching reviewer has no key of their own in the profile. Without either, calls are anonymous and share one small daily budget per IP. Free from [openalex.org/settings/api](https://openalex.org/settings/api) |
+| `OPENALEX_MAILTO` | no | _(none)_ | contact address sent with OpenAlex harvest requests |
 | `PUBLIC_URL` | for `/mcp` | _(none)_ | the app's public origin, e.g. `https://lssr.yourdomain.example`. The MCP transport checks the `Host` header against DNS rebinding, so behind a proxy the public host must be listed here or **every** MCP request is refused with *Invalid Host header*. It is also what the profile page prints as the endpoint to connect to |
 | `AUTH_MODE` | no | `local` | `local` = own login. `gateway` = trust an SSO gate in front (see the last section) |
 | `BORANT_TRUSTED_PROXY` | in `gateway` | `127.0.0.1` | the address the proxy connects from; headers from anywhere else are ignored |

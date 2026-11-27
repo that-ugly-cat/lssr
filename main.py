@@ -242,6 +242,10 @@ _PUBLISHER_FIELDS = {
     "elsevier_insttoken": ("elsevier_insttoken_encrypted", "ELSEVIER_INSTTOKEN"),
     "springer": ("springer_key_encrypted", "SPRINGER_API_KEY"),
     "wiley": ("wiley_token_encrypted", "WILEY_TDM_TOKEN"),
+    # Not a publisher, but the same kind of thing: a personal credential for a
+    # third-party API, stored and edited the same way. Used by the OpenAlex
+    # harvest and by the two OpenAlex look-ups of the full-text ladder.
+    "openalex": ("openalex_key_encrypted", "OPENALEX_API_KEY"),
 }
 
 
@@ -977,7 +981,10 @@ async def run_harvest(ws_id: int, database: str, user: User = Depends(get_curren
         if j.get("status") in ("searching", "downloading"):
             raise HTTPException(409, "A harvest run is already in progress")
     yf, yt = workspace_years(ws)
-    _harvest_module(database).start(ws.id, q.query_string, yf, yt, user.id)
+    # OpenAlex is the one harvest that spends a credential: the launcher's own.
+    extra = ({"api_key": _user_publisher_keys(user).get("openalex", "")}
+             if database == "openalex" else {})
+    _harvest_module(database).start(ws.id, q.query_string, yf, yt, user.id, **extra)
     return RedirectResponse(f"/w/{ws_id}/query", status_code=302)
 
 
