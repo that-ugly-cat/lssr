@@ -31,7 +31,8 @@ from pathlib import Path
 
 from sqlalchemy import inspect as sa_inspect
 
-from models import Earmark, Extraction, RawReference, Record, ScreenDecision
+from models import (Earmark, Extraction, Import, RawReference, Record,
+                    ScreenDecision)
 
 UNDO_ROOT = Path(os.getenv("UNDO_ROOT", "data/undo"))
 
@@ -41,6 +42,10 @@ UNDO_ROOT = Path(os.getenv("UNDO_ROOT", "data/undo"))
 MAX_AGE_SECONDS = 24 * 3600
 
 _DT = "__dt__"
+
+#: Ids per IN (...) clause. SQLite's ceiling is 32766 on current builds and 999
+#: on old ones; this is under both.
+CHUNK = 900
 
 
 def _dump_row(obj) -> dict:
@@ -67,8 +72,15 @@ def _load_row(model, data: dict, **override):
 def snapshot(db, ws_id: int, recs: list) -> dict:
     """Everything `_delete_records` is about to destroy, as plain data."""
     rids = [r.id for r in recs]
-    child = lambda model: (db.query(model).filter(model.record_id.in_(rids)).all()  # noqa: E731
-                           if rids else [])
+
+    def child(model):
+        # In slices: a whole harvest deleted at once carries more ids than
+        # SQLite accepts as bound parameters in one statement.
+        rows = []
+        for i in range(0, len(rids), CHUNK):
+            rows += db.query(model).filter(model.record_id.in_(rids[i:i + CHUNK])).all()
+        return rows
+
     return {
         "workspace_id": ws_id,
         "records": [_dump_row(r) for r in recs],
@@ -128,6 +140,28 @@ def restore(db, ws_id: int, token: str) -> dict:
     if payload.get("workspace_id") != ws_id:
         return None
 
+    # An import batch deleted as a whole (import_removal.py) comes back first,
+    # under its own id when that is still free, so the references below can
+    # point at it again.
+    imp_taken = {r[0] for r in db.query(Import.id).all()}
+    imp_map = {}
+    for data in payload.get("imports", []):
+        old = data.get("id")
+        if old in imp_taken:
+            data = dict(data, id=None)
+        imp = _load_row(Import, data, workspace_id=ws_id)
+        db.add(imp)
+        db.flush()
+        imp_map[old] = imp.id
+
+    def fresh(data):
+        """A child row ready to be inserted again: a new id of its own, and its
+        batch under whatever id the batch came back with."""
+        out = dict(data, id=None)
+        if "import_id" in out:
+            out["import_id"] = imp_map.get(out["import_id"], out["import_id"])
+        return out
+
     taken = {r[0] for r in db.query(Record.id).all()}
     id_map, renumbered = {}, 0
     for data in payload.get("records", []):
@@ -148,8 +182,30 @@ def restore(db, ws_id: int, token: str) -> dict:
             rid = id_map.get(data.get("record_id"))
             if rid is None:
                 continue                    # its record did not come back
-            db.add(_load_row(model, dict(data, id=None),
+            db.add(_load_row(model, fresh(data),
                              workspace_id=ws_id, record_id=rid))
+
+    # References the batch had on records that survived it. A record deleted
+    # since then takes its reference with it: there is nothing to hang it on.
+    reattached = 0
+    for data in payload.get("detached_raw_references", []):
+        rid = data.get("record_id")
+        rec = (db.query(Record).filter(Record.id == rid, Record.workspace_id == ws_id).first()
+               if rid is not None else None)
+        if rid is not None and rec is None:
+            continue
+        db.add(_load_row(RawReference, fresh(data), workspace_id=ws_id))
+        reattached += 1
+        # The badge is added back rather than the old list restored: whatever
+        # was imported in between has a say in that list too.
+        if rec is not None and data.get("database"):
+            try:
+                dbs = json.loads(rec.source_dbs_json or "[]")
+            except ValueError:
+                dbs = []
+            if data["database"] not in dbs:
+                rec.source_dbs_json = json.dumps(dbs + [data["database"]])
     db.commit()
     p.unlink(missing_ok=True)
-    return {"records": len(id_map), "renumbered": renumbered}
+    return {"records": len(id_map), "renumbered": renumbered,
+            "imports": len(imp_map), "reattached": reattached}

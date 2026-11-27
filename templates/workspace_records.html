@@ -3,7 +3,7 @@
 {% block body %}
 {% include "_ws_tabs.html" %}
 
-<div class="stat-grid">
+<div class="stat-grid" id="rec-stats">
   <div class="stat-card"><div class="stat-num">{{ active_n }}</div><div class="stat-label">Records</div></div>
 </div>
 
@@ -36,19 +36,35 @@
     {{ db_select() }}
     <button class="btn btn-small" type="submit">Import Excel → map columns</button>
   </form>
+  {# Every batch, not the last ten: a batch that cannot be seen cannot be
+     deleted. The older ones are folded away, because every hand-added record
+     is a batch of one and a long review has hundreds of those. #}
+  <div id="imp-list">
   {% if imports %}
   <table class="table" style="margin-top:12px;">
-    <thead><tr><th>Source</th><th>DB</th><th>Parsed</th><th>New</th><th>Merged</th><th>Note</th></tr></thead>
+    <thead><tr><th>Source</th><th>DB</th><th class="nowrap">Added</th><th>Parsed</th><th>New</th><th>Merged</th><th>Note</th>{% if is_owner %}<th></th>{% endif %}</tr></thead>
     <tbody>
       {% for imp in imports %}
-      <tr><td>{{ imp.source_name or imp.fmt }}</td>
+      <tr{% if loop.index > 10 %} class="imp-old" hidden{% endif %}>
+          <td style="overflow-wrap:anywhere;">{{ imp.source_name or imp.fmt }}</td>
           <td>{{ imp.database }}{% if imp.via_other_methods %} <span class="muted" title="Second PRISMA column: identified via other methods">· other methods</span>{% endif %}</td>
+          <td class="small nowrap">{{ imp.created_at.strftime('%Y-%m-%d') if imp.created_at else '' }}</td>
           <td>{{ imp.raw_count }}</td><td>{{ imp.new_count }}</td><td>{{ imp.merged_count }}</td>
-          <td class="muted">{{ imp.note or "" }}</td></tr>
+          <td class="muted">{{ imp.note or "" }}</td>
+          {% if is_owner %}
+          <td class="ta-right nowrap">
+            <button class="btn btn-danger btn-small" type="button" data-imp-del="{{ imp.id }}">Delete</button>
+          </td>
+          {% endif %}</tr>
       {% endfor %}
     </tbody>
   </table>
+  {% if imports|length > 10 %}
+  <button class="btn btn-small" type="button" id="imp-more" style="margin-top:8px;"
+          onclick="document.querySelectorAll('.imp-old').forEach(r => r.hidden = false); this.remove();">Show all {{ imports|length }}</button>
   {% endif %}
+  {% endif %}
+  </div>
 </div>
 
 {% set f = filters %}
@@ -188,6 +204,30 @@
   </div>
 </div>
 
+{# Deleting an import batch. A modal and not the toast the record deletes use:
+   what goes is not what was clicked — a batch is its references, and how many
+   records go with them depends on what else found the same papers — so the
+   numbers are fetched and shown before anything is asked. #}
+<div class="overlay" id="imp-del">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">Delete this import</div>
+      <button class="modal-close" type="button" onclick="document.getElementById('imp-del').classList.remove('open')">&times;</button>
+    </div>
+    <p class="small" id="imp-del-what" style="overflow-wrap:anywhere;"></p>
+    <ul class="small" id="imp-del-counts"></ul>
+    <p class="small" id="imp-del-warn" style="color:var(--danger);" hidden></p>
+    <form method="post" id="imp-del-form">
+      <label id="imp-del-confirm" hidden>Type the number of records to be deleted
+        <input type="text" name="confirm" autocomplete="off" inputmode="numeric"></label>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button class="btn btn-danger" type="submit" id="imp-del-go" disabled>Delete import</button>
+        <button class="btn" type="button" onclick="document.getElementById('imp-del').classList.remove('open')">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 {% include "_step_done.html" %}
 {% endblock %}
 
@@ -228,7 +268,7 @@ function toastConfirm(message, onConfirm) {
 
 // ── acting on a row without losing the page ──
 const live = inplace({
-  regions: ['rec-pool', 'rec-table'],
+  regions: ['rec-pool', 'rec-table', 'imp-list', 'rec-stats'],
   roots: ['rec-table', 'add-rec', 'edit-rec'],
   lastTouch: 'rec-pool',
   // Deleting is not listed: it is confirmed first, and then handed to
@@ -241,10 +281,17 @@ const live = inplace({
     if (kind === 'add') return `Record added: ${data.title}`;
     if (kind === 'edit') return 'Record updated';
     if (kind === 'undo') {
-      if (!data.records) return 'Nothing left to restore';
+      if (!data.records && !data.imports) return 'Nothing left to restore';
       const again = data.renumbered
         ? ` (${data.renumbered} under a new id — theirs had been taken)` : '';
-      return `${data.records} record${data.records === 1 ? '' : 's'} restored${again}`;
+      const recs = `${data.records} record${data.records === 1 ? '' : 's'} restored${again}`;
+      return data.imports ? `Import restored: ${recs}` : recs;
+    }
+    if (kind === 'import-delete') {
+      const kept = data.kept ? `, ${data.kept} kept (found elsewhere too)` : '';
+      const text = `Import deleted: ${data.deleted} record${data.deleted === 1 ? '' : 's'} removed${kept}`;
+      if (!data.undo) return text;
+      return { text, action: { label: 'Undo', run: () => undoDelete(data.undo) } };
     }
     // A delete offers the way back, for as long as the notice is on screen —
     // and the snapshot behind it outlives the notice by a day, so a button
@@ -319,6 +366,65 @@ table.addEventListener('submit', (e) => {
   e.preventDefault();
   const title = (form.closest('tr').querySelector('strong') || {}).textContent || 'this record';
   toastConfirm(`Delete “${title.slice(0, 60)}” permanently?`, () => live.act(form, 'delete'));
+});
+
+// ── deleting an import batch ──
+//
+// Delegated on the document: the batch table is a redrawn region.
+const impDel = document.getElementById('imp-del');
+const impForm = document.getElementById('imp-del-form');
+let impNeeded = null;      // the number to type, when people's work is at stake
+
+function impReady() {
+  const typed = impForm.querySelector('[name=confirm]').value.trim();
+  document.getElementById('imp-del-go').disabled =
+    impForm.dataset.blocked === '1' || (impNeeded !== null && typed !== impNeeded);
+}
+impForm.querySelector('[name=confirm]').addEventListener('input', impReady);
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-imp-del]');
+  if (!btn) return;
+  const id = btn.dataset.impDel;
+  fetch(`/w/{{ ws.id }}/imports/${id}/removal`, { headers: { 'X-Requested-With': 'fetch' } })
+    .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+    .then((s) => {
+      const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+      document.getElementById('imp-del-what').textContent =
+        `${s.label} — ${s.database}, ${n(s.references, 'reference', 'references')}`;
+      const lines = [
+        `${n(s.delete, 'record', 'records')} will be deleted: nothing else found ${s.delete === 1 ? 'it' : 'them'}.`,
+      ];
+      if (s.kept) lines.push(`${n(s.kept, 'record stays', 'records stay')}: another import found ${s.kept === 1 ? 'it' : 'them'} too. Only this provenance is removed.`);
+      if (s.merged_duplicates) lines.push(`${n(s.merged_duplicates, 'merged duplicate', 'merged duplicates')} of those records ${s.merged_duplicates === 1 ? 'goes' : 'go'} with them.`);
+      if (s.human_votes) lines.push(`${n(s.human_votes, 'of them has', 'of them have')} reviewers' votes.`);
+      if (s.extractions) lines.push(`${n(s.extractions, 'of them has', 'of them have')} a reviewer's extraction.`);
+      if (s.fulltexts) lines.push(`${n(s.fulltexts, 'of them has', 'of them have')} a full text retrieved.`);
+      const ul = document.getElementById('imp-del-counts');
+      ul.replaceChildren(...lines.map((t) => Object.assign(document.createElement('li'), { textContent: t })));
+
+      const warn = [];
+      if (s.closed_iteration) warn.push(`This import belongs to iteration ${s.closed_iteration}, which is closed: deleting it rewrites what that iteration found.`);
+      if (s.busy.length) warn.push(`A run is in progress (${s.busy.join(', ')}). Wait for it to finish.`);
+      const w = document.getElementById('imp-del-warn');
+      w.textContent = warn.join(' ');
+      w.hidden = !warn.length;
+
+      impNeeded = s.needs_confirm ? String(s.delete) : null;
+      impForm.dataset.blocked = s.busy.length ? '1' : '';
+      impForm.action = `/w/{{ ws.id }}/imports/${id}/delete`;
+      impForm.querySelector('[name=confirm]').value = '';
+      document.getElementById('imp-del-confirm').hidden = impNeeded === null;
+      impReady();
+      impDel.classList.add('open');
+    })
+    .catch(() => live.toast('Could not read what this import would take with it'));
+});
+
+impForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  impDel.classList.remove('open');
+  live.act(impForm, 'import-delete');
 });
 
 function confirmBatchDelete() {

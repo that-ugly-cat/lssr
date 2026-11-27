@@ -1037,12 +1037,13 @@ async def records_page(ws_id: int, request: Request,
     active_n = db.query(Record).filter(Record.workspace_id == ws.id,
                                        Record.is_removed == False).count()  # noqa: E712
     imports = db.query(Import).filter(Import.workspace_id == ws.id).order_by(
-        Import.created_at.desc()).limit(10).all()
+        Import.created_at.desc(), Import.id.desc()).all()
     dbs_present = _dbs_present(db, ws.id)
     return render(request, "workspace_records.html", {
         "user": user, "ws": ws, "tab": "records", "steps_done": workspace_steps_done(ws),
         "records": records, "active_n": active_n,
         "imports": imports, "dbs_present": dbs_present,
+        "is_owner": ws.owner_id == user.id or user.is_admin,
         "db_options": [(d, db_label(d)) for d in DATABASES],
         "filters": {"q": q, "source": source, "rtype": rtype,
                     "yf": yf, "yt": yt, "sort": sort, "order": order},
@@ -1230,7 +1231,7 @@ async def edit_record(ws_id: int, rid: int, request: Request, title: str = Form(
     return RedirectResponse(f"/w/{ws_id}/records", status_code=302)
 
 
-def _delete_records(db, ws, recs) -> str | None:
+def _delete_records(db, ws, recs, extra: dict | None = None) -> str | None:
     """Hard-delete records and their orphaned screen/extraction rows.
 
     Returns an undo token: the rows are written out before they go, so the ten
@@ -1238,14 +1239,17 @@ def _delete_records(db, ws, recs) -> str | None:
     any softer. See undo.py for why the restore keeps the original ids.
     """
     rids = [r.id for r in recs]
-    if not rids:
+    if not rids and not extra:
         return None
     import undo
-    token = undo.stash(ws.id, undo.snapshot(db, ws.id, recs))
+    # `extra` is the half of an import-batch delete that is not records: the
+    # batch row and the references it had on records that survive it.
+    token = undo.stash(ws.id, dict(undo.snapshot(db, ws.id, recs), **(extra or {})))
     from models import Earmark, Extraction, ScreenDecision
-    db.query(ScreenDecision).filter(ScreenDecision.record_id.in_(rids)).delete(synchronize_session=False)
-    db.query(Extraction).filter(Extraction.record_id.in_(rids)).delete(synchronize_session=False)
-    db.query(Earmark).filter(Earmark.record_id.in_(rids)).delete(synchronize_session=False)
+    for i in range(0, len(rids), undo.CHUNK):
+        part = rids[i:i + undo.CHUNK]
+        for model in (ScreenDecision, Extraction, Earmark):
+            db.query(model).filter(model.record_id.in_(part)).delete(synchronize_session=False)
     for r in recs:
         db.delete(r)     # raw_refs cascade via the relationship
     db.commit()
@@ -1289,6 +1293,74 @@ async def undo_delete(ws_id: int, request: Request, token: str = Form(...),
     result = undo.restore(db, ws.id, token)
     if _from_script(request):
         return JSONResponse(result or {"records": 0, "renumbered": 0})
+    return RedirectResponse(f"/w/{ws_id}/records", status_code=302)
+
+
+# ── Deleting an import batch ────────────────────────────────────────────────
+
+def _busy_jobs(ws_id: int) -> list[str]:
+    """Background runs that are reading or writing this review's records right
+    now. A batch deleted under one of them leaves the job holding ids that no
+    longer exist."""
+    import assessment
+    import fulltext
+    import screening
+    import synthesis
+    running = ("running", "searching", "downloading")
+    jobs = [(f"{db_label(d)} search", _harvest_state(ws_id, d)) for d in sorted(HARVEST_DBS)]
+    jobs += [("screening", screening.get_job(ws_id)),
+             ("full-text fetch", fulltext.get_job(ws_id, "fetch")),
+             ("full-text convert", fulltext.get_job(ws_id, "convert")),
+             ("assessment", assessment.get_job(ws_id)),
+             ("synthesis", synthesis.get_job(ws_id))]
+    return [name for name, job in jobs if job and job.get("status") in running]
+
+
+def _load_import(db, ws, imp_id: int) -> Import:
+    imp = db.query(Import).filter(Import.id == imp_id, Import.workspace_id == ws.id).first()
+    if not imp:
+        raise HTTPException(404, "Import not found")
+    return imp
+
+
+@app.get("/w/{ws_id}/imports/{imp_id}/removal")
+async def import_removal_preview(ws_id: int, imp_id: int,
+                                 user: User = Depends(get_current_user),
+                                 db: Session = Depends(get_db)):
+    """What deleting this batch would take, counted before anything is taken."""
+    ws = _load_ws(db, user, ws_id)
+    _require_owner(ws, user)
+    import import_removal
+    summary = import_removal.plan(db, ws.id, _load_import(db, ws, imp_id))["summary"]
+    summary["busy"] = _busy_jobs(ws.id)
+    return JSONResponse(summary)
+
+
+@app.post("/w/{ws_id}/imports/{imp_id}/delete")
+async def import_delete(ws_id: int, imp_id: int, request: Request, confirm: str = Form(""),
+                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Delete one import batch: its references everywhere, and the records
+    nothing else found. Owner only — the single-record delete is any member's,
+    but this one takes a whole search in a click. See import_removal.py."""
+    ws = _load_ws(db, user, ws_id)
+    _require_owner(ws, user)
+    import import_removal
+    imp = _load_import(db, ws, imp_id)
+    busy = _busy_jobs(ws.id)
+    if busy:
+        raise HTTPException(409, f"A run is in progress ({', '.join(busy)}): wait for it to finish")
+    p = import_removal.plan(db, ws.id, imp)
+    s = p["summary"]
+    # People's work goes with these records, so the count has to be typed: the
+    # one thing a reader cannot do without having read the number.
+    if s["needs_confirm"] and confirm.strip() != str(s["delete"]):
+        raise HTTPException(400, "Type the number of records to be deleted to confirm")
+    extra = import_removal.detach(db, imp, p)
+    token = _delete_records(db, ws, p["drop"] + p["losers"], extra=extra)
+    log.info("import %s deleted (ws %s, by user %s): %s records removed, %s kept",
+             imp_id, ws.id, user.id, s["delete"], s["kept"])
+    if _from_script(request):
+        return JSONResponse({"deleted": s["delete"], "kept": s["kept"], "undo": token})
     return RedirectResponse(f"/w/{ws_id}/records", status_code=302)
 
 
