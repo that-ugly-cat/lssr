@@ -34,12 +34,21 @@ expose read-only public links to its dashboard and published synthesis.
    to that database's search page. Four of them have open APIs and can be
    **harvested directly** (PubMed, Europe PMC, OpenAlex, ERIC); the rest you
    export and import under Records. Deduplication merges provenance across all
-   sources, so each database grafts onto the same pool.
+   sources, so each database grafts onto the same pool. The OpenAlex harvest
+   spends the **OpenAlex API key of whoever launches it** (free, set in the
+   profile): without one it runs anonymous, on a small daily budget shared by
+   everything on the server's IP, and stops with a plain message when that is
+   spent.
 3. **Records** — BibTeX / RIS / Excel imports (Excel with a column-mapping step),
    plus manual entry and editing; incremental **deduplication** (DOI-exact then
    fuzzy title+year, keeping the most complete version and merging provenance).
    Author strings are normalised to a canonical `; `-separated format on every
-   ingest path, whatever the source database's own convention.
+   ingest path, whatever the source database's own convention. Every import is
+   listed as a batch — a file, a spreadsheet, one harvest run — and the owner
+   can **delete a whole batch**: its references go, records nothing else found
+   are removed, records another source also returned stay and lose only that
+   badge. A preview counts what is at stake (human votes, extractions, full
+   texts) before anything happens, and the deletion can be undone for 24 hours.
 4. **Screening 1** — title + abstract vs the **exclusion criteria**. The LLM
    pre-screens (include / exclude / **maybe**); reviewers then vote **blind**
    (they see others' votes only after voting). N independent votes settle a
@@ -220,7 +229,7 @@ characteristics instead of asking a model to count.
 ## Stack
 
 FastAPI + Jinja2 + SQLAlchemy/SQLite, JWT cookie auth. Per-user credentials
-(Anthropic key, publisher TDM keys) are Fernet-encrypted at rest and set in the
+(Anthropic key, OpenAlex key, publisher TDM keys) are Fernet-encrypted at rest and set in the
 profile. Admin user management at `/admin`. Background jobs with status polling,
 a progress bar and a rolling time estimate; per-run cost estimates on the LLM
 steps. Every prompt sent to a model lives in a single `prompts.py`, for auditing
